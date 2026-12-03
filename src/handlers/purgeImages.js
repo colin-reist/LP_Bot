@@ -153,6 +153,32 @@ async function scanChannel(channel, state) {
 	}
 }
 
+/**
+ * Parcourt tous les salons et threads, un par un.
+ */
+async function scanAll(targets, state, me) {
+	for (const target of targets) {
+		if (state.aborted) return;
+		state.channelIndex++;
+		state.channelLabel = `#${target.name}`;
+
+		const perms = target.permissionsFor(me);
+		if (!perms?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) {
+			state.skipped.push(`#${target.name} (pas accès à l'historique)`);
+			continue;
+		}
+
+		const before = state.scanned;
+		try {
+			await scanChannel(target, state);
+		} catch (error) {
+			state.skipped.push(`#${target.name} (${error.message})`);
+			logger.warn(`Purge : salon ${target.id} ignoré : ${error.message}`);
+		}
+		logger.debug(`Purge : #${target.name} terminé (${state.scanned - before} messages, ${state.matches.length} trouvés au total)`);
+	}
+}
+
 function formatProgress(state) {
 	const n = (value) => value.toLocaleString('fr-CH');
 	if (state.phase === 'scan') {
@@ -292,12 +318,6 @@ async function runPurge({ interaction, dryRun, channel, since, until, progressMe
 	};
 	current = state;
 
-	let lastEdit = 0;
-	const updateProgress = async (force = false) => {
-		if (!force && Date.now() - lastEdit < PROGRESS_INTERVAL_MS) return;
-		lastEdit = Date.now();
-		await progressMessage.edit({ content: formatProgress(state) }).catch(() => null);
-	};
 
 	try {
 		logger.info(`Purge médias lancée par ${user.tag} (dry-run: ${dryRun})`);
@@ -306,27 +326,18 @@ async function runPurge({ interaction, dryRun, channel, since, until, progressMe
 		const targets = await collectTargets(guild, channel, state.skipped);
 		const targetsById = new Map(targets.map((t) => [t.id, t]));
 		state.channelTotal = targets.length;
-		const me = guild.members.me;
+		await progressMessage.edit({ content: formatProgress(state) }).catch(() => null);
 
 		// 2. Parcours de l'historique
-		for (const target of targets) {
-			if (state.aborted) break;
-			state.channelIndex++;
-			state.channelLabel = `#${target.name}`;
-			await updateProgress();
+		// Mise à jour à intervalle fixe : un gros salon peut prendre plusieurs minutes à lui seul
+		const scanTimer = setInterval(() => {
+			progressMessage.edit({ content: formatProgress(state) }).catch(() => null);
+		}, PROGRESS_INTERVAL_MS);
 
-			const perms = target.permissionsFor(me);
-			if (!perms?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) {
-				state.skipped.push(`#${target.name} (pas accès à l'historique)`);
-				continue;
-			}
-
-			try {
-				await scanChannel(target, state);
-			} catch (error) {
-				state.skipped.push(`#${target.name} (${error.message})`);
-				logger.warn(`Purge : salon ${target.id} ignoré : ${error.message}`);
-			}
+		try {
+			await scanAll(targets, state, guild.members.me);
+		} finally {
+			clearInterval(scanTimer);
 		}
 
 		if (state.aborted) {
