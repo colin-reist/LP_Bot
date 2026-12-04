@@ -84,8 +84,9 @@ async function addArchivedThreads(channel, type, targets) {
  * @param {import('discord.js').Guild} guild
  * @param {import('discord.js').GuildBasedChannel|null} onlyChannel
  * @param {string[]} skipped Raisons des salons ignorés
+ * @param {Set<string>} excludedCategories ID des catégories à ignorer entièrement
  */
-async function collectTargets(guild, onlyChannel, skipped) {
+async function collectTargets(guild, onlyChannel, skipped, excludedCategories) {
 	const targets = new Map();
 
 	if (onlyChannel?.isThread()) {
@@ -95,7 +96,8 @@ async function collectTargets(guild, onlyChannel, skipped) {
 
 	const bases = onlyChannel
 		? [onlyChannel]
-		: [...(await guild.channels.fetch()).values()].filter(Boolean);
+		: [...(await guild.channels.fetch()).values()]
+			.filter((channel) => channel && !excludedCategories.has(channel.parentId));
 
 	for (const channel of bases) {
 		if (channel.isTextBased()) targets.set(channel.id, channel);
@@ -113,6 +115,7 @@ async function collectTargets(guild, onlyChannel, skipped) {
 
 	const { threads: active } = await guild.channels.fetchActiveThreads();
 	for (const thread of active.values()) {
+		if (excludedCategories.has(thread.parent?.parentId)) continue;
 		if (!onlyChannel || thread.parentId === onlyChannel.id) targets.set(thread.id, thread);
 	}
 
@@ -296,9 +299,10 @@ async function deleteMatches(state, targetsById) {
  * @param {import('discord.js').GuildBasedChannel|null} options.channel
  * @param {number|null} options.since Timestamp (ms) inclus
  * @param {number|null} options.until Timestamp (ms) exclu
+ * @param {Set<string>} [options.excludedCategories] Catégories ignorées
  * @param {import('discord.js').Message} options.progressMessage Message MP de suivi
  */
-async function runPurge({ interaction, dryRun, channel, since, until, progressMessage }) {
+async function runPurge({ interaction, dryRun, channel, since, until, progressMessage, excludedCategories = new Set() }) {
 	const { guild, user } = interaction;
 	const state = {
 		client: interaction.client,
@@ -323,7 +327,7 @@ async function runPurge({ interaction, dryRun, channel, since, until, progressMe
 		logger.info(`Purge médias lancée par ${user.tag} (dry-run: ${dryRun})`);
 
 		// 1. Salons et threads
-		const targets = await collectTargets(guild, channel, state.skipped);
+		const targets = await collectTargets(guild, channel, state.skipped, excludedCategories);
 		const targetsById = new Map(targets.map((t) => [t.id, t]));
 		state.channelTotal = targets.length;
 		await progressMessage.edit({ content: formatProgress(state) }).catch(() => null);

@@ -16,7 +16,10 @@ const CHANNEL_TYPES = [
 const addFilters = (sub) => sub
 	.addChannelOption((o) => o.setName('salon').setDescription('Limiter à un salon (ses threads inclus)').addChannelTypes(...CHANNEL_TYPES))
 	.addStringOption((o) => o.setName('depuis').setDescription('Date de début incluse, AAAA-MM-JJ'))
-	.addStringOption((o) => o.setName('jusqua').setDescription('Date de fin incluse, AAAA-MM-JJ'));
+	.addStringOption((o) => o.setName('jusqua').setDescription('Date de fin incluse, AAAA-MM-JJ'))
+	.addChannelOption((o) => o.setName('exclure').setDescription('Catégorie à ignorer (salons et threads)').addChannelTypes(ChannelType.GuildCategory))
+	.addChannelOption((o) => o.setName('exclure2').setDescription('Autre catégorie à ignorer').addChannelTypes(ChannelType.GuildCategory))
+	.addChannelOption((o) => o.setName('exclure3').setDescription('Autre catégorie à ignorer').addChannelTypes(ChannelType.GuildCategory));
 
 /**
  * "AAAA-MM-JJ" → timestamp UTC (ms). endOfDay : renvoie le début du jour suivant.
@@ -76,6 +79,12 @@ module.exports = {
 			if (!channel) return reply('❌ Salon inaccessible pour le bot.');
 		}
 
+		const excludedCategories = new Set(
+			['exclure', 'exclure2', 'exclure3']
+				.map((name) => interaction.options.getChannel(name)?.id)
+				.filter(Boolean),
+		);
+
 		let progressMessage;
 		try {
 			const dm = await interaction.user.createDM();
@@ -91,6 +100,7 @@ module.exports = {
 			interaction,
 			dryRun: sub === 'simulation',
 			channel,
+			excludedCategories,
 			since,
 			until,
 			progressMessage,
