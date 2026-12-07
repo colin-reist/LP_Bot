@@ -190,10 +190,11 @@ function formatProgress(state) {
 			`Messages parcourus : ${n(state.scanned)} · Trouvés : ${n(state.matches.length)}`,
 		].join('\n');
 	}
-	const done = state.deleted + state.alreadyGone + state.failed;
+	const done = state.deleted + state.alreadyGone + state.notMine + state.failed;
 	return [
 		`🗑️ **Suppression** — ${n(done)}/${n(state.matches.length)} (reste ${n(state.matches.length - done)})`,
-		`Supprimés : ${n(state.deleted)} · Déjà supprimés : ${n(state.alreadyGone)} · Erreurs : ${n(state.failed)}`,
+		`Supprimés : ${n(state.deleted)} · Déjà supprimés : ${n(state.alreadyGone)} · Erreurs : ${n(state.failed)}`
+			+ (state.verifyAuthor ? ` · Pas à toi (ignorés) : ${n(state.notMine)}` : ''),
 		`Salon en cours : ${state.channelLabel ?? '…'}`,
 	].join('\n');
 }
@@ -243,8 +244,11 @@ function buildReport(state, guildId) {
 
 /**
  * Supprime les messages un par un (bulkDelete refuse les messages de plus de 14 jours).
+ * Si state.verifyAuthor est vrai, chaque message est relu avant suppression et ignoré
+ * s'il n'appartient pas à state.filters.ownerId (protection contre un CSV erroné).
  */
-async function deleteMatches(state, targetsById) {
+async function deleteMatches(state, targetsById = new Map()) {
+	const { rest } = state.client;
 	const byChannel = new Map();
 	for (const match of state.matches) {
 		if (!byChannel.has(match.channelId)) byChannel.set(match.channelId, []);
@@ -253,32 +257,41 @@ async function deleteMatches(state, targetsById) {
 
 	for (const [channelId, matches] of byChannel) {
 		if (state.aborted) return;
-		const channel = targetsById.get(channelId);
 		state.channelLabel = `#${matches[0].channelName}`;
+		let channel = targetsById.get(channelId) ?? null;
 		let unarchived = false;
 
 		for (const match of matches) {
 			if (state.aborted) break;
+			const route = Routes.channelMessage(channelId, match.messageId);
 			try {
-				await state.client.rest.delete(Routes.channelMessage(channelId, match.messageId));
+				if (state.verifyAuthor) {
+					const raw = await rest.get(route);
+					if (raw.author?.id !== state.filters.ownerId) {
+						state.notMine++;
+						continue;
+					}
+				}
+				await rest.delete(route);
 				state.deleted++;
 			} catch (error) {
-				if (error.code === RESTJSONErrorCodes.InvalidActionOnArchivedThread && channel?.isThread() && !unarchived) {
+				if (error.code === RESTJSONErrorCodes.InvalidActionOnArchivedThread && !unarchived) {
 					// Thread archivé : on le désarchive le temps de la suppression, puis on réessaie
 					try {
+						channel ??= await state.client.channels.fetch(channelId);
 						await channel.setArchived(false, 'Purge des anciens médias');
 						unarchived = true;
-						await state.client.rest.delete(Routes.channelMessage(channelId, match.messageId));
+						await rest.delete(route);
 						state.deleted++;
 					} catch (retryError) {
 						state.failed++;
-						state.errors.push(`#${match.channelName} ${match.messageId} : ${retryError.message}`);
+						state.errors.push(`${state.channelLabel} ${match.messageId} : ${retryError.message}`);
 					}
 				} else if (error.code === RESTJSONErrorCodes.UnknownMessage) {
 					state.alreadyGone++;
 				} else {
 					state.failed++;
-					state.errors.push(`#${match.channelName} ${match.messageId} : ${error.message}`);
+					state.errors.push(`${state.channelLabel} ${match.messageId} : ${error.message}`);
 					logger.warn(`Purge : échec suppression ${channelId}/${match.messageId} : ${error.message}`);
 				}
 			}
@@ -289,6 +302,78 @@ async function deleteMatches(state, targetsById) {
 			await channel.setArchived(true, 'Purge des anciens médias terminée').catch(() => null);
 		}
 	}
+}
+
+function createState(interaction) {
+	return {
+		client: interaction.client,
+		filters: { ownerId: interaction.user.id, since: null, until: null },
+		phase: 'scan',
+		aborted: false,
+		verifyAuthor: false,
+		scanned: 0,
+		matches: [],
+		skipped: [],
+		errors: [],
+		deleted: 0,
+		alreadyGone: 0,
+		notMine: 0,
+		failed: 0,
+		channelIndex: 0,
+		channelTotal: 0,
+		channelLabel: null,
+	};
+}
+
+/**
+ * Demande confirmation par bouton, puis supprime avec suivi en direct.
+ * @returns {Promise<void>}
+ */
+async function confirmAndDelete(state, dmChannel, payload, targetsById) {
+	const row = new ActionRowBuilder().addComponents(
+		new ButtonBuilder().setCustomId('purge_confirm').setLabel(`Supprimer ${state.matches.length} message(s)`).setStyle(ButtonStyle.Danger),
+		new ButtonBuilder().setCustomId('purge_cancel').setLabel('Annuler').setStyle(ButtonStyle.Secondary),
+	);
+	const confirmMessage = await dmChannel.send({
+		...payload,
+		content: `${payload.content}\n\n⚠️ Suppression **définitive**. Confirmer ? (10 min)`,
+		components: [row],
+	});
+
+	const click = await confirmMessage.awaitMessageComponent({
+		filter: (i) => i.user.id === state.filters.ownerId && ['purge_confirm', 'purge_cancel'].includes(i.customId),
+		time: CONFIRM_TIMEOUT_MS,
+	}).catch(() => null);
+
+	if (!click || click.customId === 'purge_cancel') {
+		if (click) await click.update({ components: [] }).catch(() => null);
+		else await confirmMessage.edit({ components: [] }).catch(() => null);
+		await dmChannel.send(click ? '❌ Annulé.' : '⌛ Pas de confirmation, annulé.');
+		return;
+	}
+	await click.update({ components: [] });
+
+	state.phase = 'delete';
+	const progress = await dmChannel.send(formatProgress(state));
+	const progressTimer = setInterval(() => {
+		progress.edit({ content: formatProgress(state) }).catch(() => null);
+	}, PROGRESS_INTERVAL_MS);
+
+	try {
+		await deleteMatches(state, targetsById);
+	} finally {
+		clearInterval(progressTimer);
+	}
+
+	const errorsPreview = state.errors.slice(0, 10).map((e) => `• ${e}`).join('\n');
+	await progress.edit({
+		content: [
+			state.aborted ? '⏹️ **Suppression interrompue.**' : '✅ **Suppression terminée.**',
+			formatProgress(state),
+			errorsPreview ? `\nErreurs :\n${errorsPreview}` : '',
+		].filter(Boolean).join('\n').slice(0, 2000),
+	});
+	logger.info(`Purge médias terminée : ${state.deleted} supprimés, ${state.alreadyGone} déjà absents, ${state.notMine} pas à toi, ${state.failed} erreurs`);
 }
 
 /**
@@ -304,24 +389,10 @@ async function deleteMatches(state, targetsById) {
  */
 async function runPurge({ interaction, dryRun, channel, since, until, progressMessage, excludedCategories = new Set() }) {
 	const { guild, user } = interaction;
-	const state = {
-		client: interaction.client,
-		filters: { ownerId: user.id, since, until },
-		phase: 'scan',
-		aborted: false,
-		scanned: 0,
-		matches: [],
-		skipped: [],
-		errors: [],
-		deleted: 0,
-		alreadyGone: 0,
-		failed: 0,
-		channelIndex: 0,
-		channelTotal: 0,
-		channelLabel: null,
-	};
+	const state = createState(interaction);
+	state.filters.since = since;
+	state.filters.until = until;
 	current = state;
-
 
 	try {
 		logger.info(`Purge médias lancée par ${user.tag} (dry-run: ${dryRun})`);
@@ -361,55 +432,78 @@ async function runPurge({ interaction, dryRun, channel, since, until, progressMe
 			return;
 		}
 
-		// 4. Confirmation avant suppression
-		const row = new ActionRowBuilder().addComponents(
-			new ButtonBuilder().setCustomId('purge_confirm').setLabel(`Supprimer ${state.matches.length} message(s)`).setStyle(ButtonStyle.Danger),
-			new ButtonBuilder().setCustomId('purge_cancel').setLabel('Annuler').setStyle(ButtonStyle.Secondary),
-		);
-		const confirmMessage = await progressMessage.channel.send({
-			...report,
-			content: `${report.content}\n\n⚠️ Suppression **définitive**. Confirmer ? (10 min)`,
-			components: [row],
-		});
-
-		const click = await confirmMessage.awaitMessageComponent({
-			filter: (i) => i.user.id === user.id && ['purge_confirm', 'purge_cancel'].includes(i.customId),
-			time: CONFIRM_TIMEOUT_MS,
-		}).catch(() => null);
-
-		if (!click || click.customId === 'purge_cancel') {
-			const reason = click ? '❌ Annulé.' : '⌛ Pas de confirmation, annulé.';
-			if (click) await click.update({ components: [] }).catch(() => null);
-			else await confirmMessage.edit({ components: [] }).catch(() => null);
-			await progressMessage.channel.send(reason);
-			return;
-		}
-		await click.update({ components: [] });
-
-		// 5. Suppression
-		state.phase = 'delete';
-		const progress = await progressMessage.channel.send(formatProgress(state));
-		const progressTimer = setInterval(() => {
-			progress.edit({ content: formatProgress(state) }).catch(() => null);
-		}, PROGRESS_INTERVAL_MS);
-
-		try {
-			await deleteMatches(state, targetsById);
-		} finally {
-			clearInterval(progressTimer);
-		}
-
-		const errorsPreview = state.errors.slice(0, 10).map((e) => `• ${e}`).join('\n');
-		await progress.edit({
-			content: [
-				state.aborted ? '⏹️ **Suppression interrompue.**' : '✅ **Suppression terminée.**',
-				formatProgress(state),
-				errorsPreview ? `\nErreurs :\n${errorsPreview}` : '',
-			].filter(Boolean).join('\n').slice(0, 2000),
-		});
-		logger.info(`Purge médias terminée : ${state.deleted} supprimés, ${state.alreadyGone} déjà absents, ${state.failed} erreurs`);
+		// 4. Confirmation puis suppression
+		await confirmAndDelete(state, progressMessage.channel, report, targetsById);
 	} catch (error) {
 		logger.error('Purge médias : erreur fatale', error);
+		await progressMessage.channel.send(`💥 Erreur : ${error.message}\n${formatProgress(state)}`).catch(() => null);
+	} finally {
+		current = null;
+	}
+}
+
+/**
+ * Extrait les liens de messages d'un CSV (ou de n'importe quel texte).
+ * Ne garde que les liens du serveur donné, sans doublon.
+ * @param {string} text
+ * @param {string} guildId
+ * @returns {{ channelId: string, messageId: string }[]}
+ */
+function parseMessageLinks(text, guildId) {
+	const seen = new Set();
+	const links = [];
+	const regex = /https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/channels\/(\d+)\/(\d+)\/(\d+)/g;
+	for (const [, linkGuildId, channelId, messageId] of text.matchAll(regex)) {
+		if (linkGuildId !== guildId || seen.has(messageId)) continue;
+		seen.add(messageId);
+		links.push({ channelId, messageId });
+	}
+	return links;
+}
+
+/**
+ * Supprime les messages listés dans un CSV (celui de la simulation, éventuellement retouché).
+ * Pas de nouveau scan : chaque message est relu pour vérifier qu'il t'appartient, puis supprimé.
+ * @param {object} options
+ * @param {import('discord.js').ChatInputCommandInteraction} options.interaction
+ * @param {string} options.text Contenu du fichier
+ * @param {import('discord.js').Message} options.progressMessage Message MP de suivi
+ */
+async function runPurgeFromFile({ interaction, text, progressMessage }) {
+	const { guild } = interaction;
+	const state = createState(interaction);
+	state.verifyAuthor = true;
+	current = state;
+
+	try {
+		const links = parseMessageLinks(text, guild.id);
+		if (links.length === 0) {
+			await progressMessage.edit({ content: '❌ Aucun lien de message de ce serveur trouvé dans le fichier.' });
+			return;
+		}
+
+		const perChannel = new Map();
+		for (const link of links) {
+			const name = guild.channels.cache.get(link.channelId)?.name ?? link.channelId;
+			state.matches.push({ ...link, channelName: name });
+			perChannel.set(name, (perChannel.get(name) ?? 0) + 1);
+		}
+
+		const top = [...perChannel.entries()].sort((a, b) => b[1] - a[1]);
+		const lines = top.slice(0, 15).map(([name, count]) => `• #${name} : ${count}`);
+		if (top.length > 15) lines.push(`• … et ${top.length - 15} autre(s) salon(s)`);
+		const minutes = Math.ceil((links.length * 2 * DELETE_DELAY_MS) / 60_000);
+
+		await progressMessage.edit({ content: '📄 Fichier lu.' });
+		await confirmAndDelete(state, progressMessage.channel, {
+			content: [
+				`📄 **${links.length} message(s)** à supprimer dans ${perChannel.size} salon(s)`,
+				...lines,
+				`\nChaque message est vérifié avant suppression (ignoré s'il n'est pas à toi). Durée estimée : jusqu'à ~${minutes} min.`,
+			].join('\n').slice(0, 1800),
+		});
+	} catch (error) {
+		logger.error('Purge médias (fichier) : erreur fatale', error);
 		await progressMessage.channel.send(`💥 Erreur : ${error.message}\n${formatProgress(state)}`).catch(() => null);
 	} finally {
 		current = null;
@@ -427,4 +521,4 @@ function isPurgeRunning() {
 	return current !== null;
 }
 
-module.exports = { runPurge, abortPurge, isPurgeRunning, getMediaKinds };
+module.exports = { runPurge, runPurgeFromFile, parseMessageLinks, abortPurge, isPurgeRunning, getMediaKinds };
