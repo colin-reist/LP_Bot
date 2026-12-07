@@ -1,6 +1,8 @@
 const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags, ChannelType } = require('discord.js');
 const ids = require('#config/ids');
-const { runPurge, abortPurge, isPurgeRunning } = require('../../handlers/purgeImages.js');
+const { runPurge, runPurgeFromFile, abortPurge, isPurgeRunning } = require('../../handlers/purgeImages.js');
+
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
 const CHANNEL_TYPES = [
 	ChannelType.GuildText,
@@ -16,7 +18,10 @@ const CHANNEL_TYPES = [
 const addFilters = (sub) => sub
 	.addChannelOption((o) => o.setName('salon').setDescription('Limiter à un salon (ses threads inclus)').addChannelTypes(...CHANNEL_TYPES))
 	.addStringOption((o) => o.setName('depuis').setDescription('Date de début incluse, AAAA-MM-JJ'))
-	.addStringOption((o) => o.setName('jusqua').setDescription('Date de fin incluse, AAAA-MM-JJ'));
+	.addStringOption((o) => o.setName('jusqua').setDescription('Date de fin incluse, AAAA-MM-JJ'))
+	.addChannelOption((o) => o.setName('exclure').setDescription('Catégorie à ignorer (salons et threads)').addChannelTypes(ChannelType.GuildCategory))
+	.addChannelOption((o) => o.setName('exclure2').setDescription('Autre catégorie à ignorer').addChannelTypes(ChannelType.GuildCategory))
+	.addChannelOption((o) => o.setName('exclure3').setDescription('Autre catégorie à ignorer').addChannelTypes(ChannelType.GuildCategory));
 
 /**
  * "AAAA-MM-JJ" → timestamp UTC (ms). endOfDay : renvoie le début du jour suivant.
@@ -30,6 +35,18 @@ function parseDay(value, endOfDay = false) {
 	return endOfDay ? ts + 24 * 3600 * 1000 : ts;
 }
 
+const DM_ERROR = '❌ Impossible de t\'envoyer un MP (le suivi se fait en MP). Ouvre tes MP pour ce serveur et relance.';
+
+/** Ouvre le MP de suivi. @returns {Promise<import('discord.js').Message|null>} */
+async function openProgressDm(interaction) {
+	try {
+		const dm = await interaction.user.createDM();
+		return await dm.send('⏳ Préparation de la purge…');
+	} catch {
+		return null;
+	}
+}
+
 module.exports = {
 	category: 'moderation',
 	cooldown: 10,
@@ -39,6 +56,8 @@ module.exports = {
 		.setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
 		.addSubcommand((sub) => addFilters(sub.setName('simulation').setDescription('Liste ce qui serait supprimé, sans rien supprimer')))
 		.addSubcommand((sub) => addFilters(sub.setName('supprimer').setDescription('Analyse puis supprime après confirmation')))
+		.addSubcommand((sub) => sub.setName('fichier').setDescription('Supprime les messages listés dans un CSV, sans nouvelle analyse')
+			.addAttachmentOption((o) => o.setName('csv').setDescription('CSV de la simulation (retouché ou non)').setRequired(true)))
 		.addSubcommand((sub) => sub.setName('stop').setDescription('Interrompt la purge en cours')),
 
 	async execute(interaction) {
@@ -59,6 +78,26 @@ module.exports = {
 			return reply('⚠️ Une purge est déjà en cours. Utilise `/purgeimages stop` pour l\'arrêter.');
 		}
 
+		if (sub === 'fichier') {
+			const attachment = interaction.options.getAttachment('csv', true);
+			if (attachment.size > MAX_FILE_BYTES) return reply('❌ Fichier trop gros (10 Mo max).');
+
+			let text;
+			try {
+				const response = await fetch(attachment.url);
+				if (!response.ok) throw new Error(`HTTP ${response.status}`);
+				text = await response.text();
+			} catch (error) {
+				return reply(`❌ Impossible de lire le fichier : ${error.message}`);
+			}
+
+			const progressMessage = await openProgressDm(interaction);
+			if (!progressMessage) return reply(DM_ERROR);
+			await reply('📄 Fichier reçu. Récapitulatif et confirmation en MP.');
+			runPurgeFromFile({ interaction, text, progressMessage });
+			return;
+		}
+
 		const since = parseDay(interaction.options.getString('depuis'));
 		const until = parseDay(interaction.options.getString('jusqua'), true);
 		if (since === undefined || until === undefined) {
@@ -76,13 +115,14 @@ module.exports = {
 			if (!channel) return reply('❌ Salon inaccessible pour le bot.');
 		}
 
-		let progressMessage;
-		try {
-			const dm = await interaction.user.createDM();
-			progressMessage = await dm.send('⏳ Préparation de la purge…');
-		} catch {
-			return reply('❌ Impossible de t\'envoyer un MP (le suivi se fait en MP). Ouvre tes MP pour ce serveur et relance.');
-		}
+		const excludedCategories = new Set(
+			['exclure', 'exclure2', 'exclure3']
+				.map((name) => interaction.options.getChannel(name)?.id)
+				.filter(Boolean),
+		);
+
+		const progressMessage = await openProgressDm(interaction);
+		if (!progressMessage) return reply(DM_ERROR);
 
 		await reply(`🚀 ${sub === 'simulation' ? 'Simulation' : 'Analyse'} lancée. Suivi et rapport en MP.`);
 
@@ -91,6 +131,7 @@ module.exports = {
 			interaction,
 			dryRun: sub === 'simulation',
 			channel,
+			excludedCategories,
 			since,
 			until,
 			progressMessage,
