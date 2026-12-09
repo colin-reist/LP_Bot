@@ -16,7 +16,6 @@ const CHANNEL_DEFINITIONS = {
 	publicLogs: { label: 'Logs publics', description: 'Warns visibles par les membres', types: TEXT },
 	adminLogs: { label: 'Logs admin', description: 'Bans, kicks…', types: TEXT },
 	adminWarnLogs: { label: 'Logs admin (warns)', description: 'Warns côté staff', types: TEXT },
-	bump: { label: 'Bump', description: 'Salon surveillé pour le rappel de bump', types: TEXT },
 	levelUp: { label: 'Level up', description: 'Annonces de passage de niveau', types: TEXT },
 	boosters: { label: 'Annonces boost', description: 'Remerciements des nouveaux boosters', types: TEXT },
 	textBoosters: { label: 'Salon textuel boosters', description: 'Mentionné dans le message de boost', types: TEXT },
