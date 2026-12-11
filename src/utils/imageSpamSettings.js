@@ -16,7 +16,6 @@ const DEFINITIONS = {
 	threshold: { label: 'Seuil', unit: 'image(s) d\'affilée tolérées', default: 4, parse: Number },
 	windowMin: { label: 'Fenêtre', unit: 'min sans image → série remise à zéro', default: 10, parse: Number },
 	cooldownSec: { label: 'Cooldown', unit: 's entre deux rappels', default: 120, parse: Number },
-	deleteAfterSec: { label: 'Suppression du rappel', unit: 's (0 = jamais)', default: 60, parse: Number },
 	exemptBoosters: { label: 'Boosters exemptés', unit: '', default: true, parse: v => v === 'true' },
 	message: { label: 'Message', unit: '', default: DEFAULT_MESSAGE, parse: String },
 	channels: { label: 'Salons surveillés', unit: '', default: [], parse: v => v.split(',').filter(Boolean) },

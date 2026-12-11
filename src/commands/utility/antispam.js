@@ -42,7 +42,6 @@ async function runSettings(interaction) {
 		threshold: interaction.options.getInteger('seuil'),
 		windowMin: interaction.options.getInteger('fenetre'),
 		cooldownSec: interaction.options.getInteger('cooldown'),
-		deleteAfterSec: interaction.options.getInteger('suppression'),
 		exemptBoosters: interaction.options.getBoolean('boosters_exemptes'),
 	};
 	const changes = Object.entries(options).filter(([, v]) => v !== null);
@@ -94,7 +93,6 @@ module.exports = {
 			.addIntegerOption(opt => opt.setName('seuil').setDescription('Images d\'affilée tolérées avant le rappel').setMinValue(1).setMaxValue(50))
 			.addIntegerOption(opt => opt.setName('fenetre').setDescription('Minutes sans image avant remise à zéro de la série').setMinValue(1).setMaxValue(1440))
 			.addIntegerOption(opt => opt.setName('cooldown').setDescription('Secondes minimum entre deux rappels').setMinValue(0).setMaxValue(86400))
-			.addIntegerOption(opt => opt.setName('suppression').setDescription('Secondes avant suppression du rappel (0 = jamais)').setMinValue(0).setMaxValue(3600))
 			.addBooleanOption(opt => opt.setName('boosters_exemptes').setDescription('Les images des boosters ne comptent pas')))
 		.addSubcommand(sub => sub
 			.setName('message')
