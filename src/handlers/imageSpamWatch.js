@@ -8,19 +8,20 @@ const { isStaff } = require('../utils/permissionUtils.js');
 /**
  * Surveillance des salons de discussion : si plus de `threshold` images sont envoyées
  * à la suite sans aucun message texte entre elles (et sans pause de plus de `windowMin`),
- * le bot rappelle que c'est un salon de discussion et non un salon d'images.
+ * le bot rappelle que c'est un salon de discussion et non un salon d'images,
+ * en pingant les auteurs des images de la série.
  *
  * Salons et réglages : /antispam. Salon de redirection : /config → « Salon images ».
  * Appelé depuis src/events/message/create.js (un seul listener MessageCreate).
  */
 
-/** @type {Map<string, { count: number, lastImageAt: number, lastAnnounce: number }>} état par salon */
+/** @type {Map<string, { count: number, lastImageAt: number, lastAnnounce: number, authors: Set<string> }>} état par salon */
 const channelStates = new Map();
 
 function getState(channelId) {
 	let state = channelStates.get(channelId);
 	if (!state) {
-		state = { count: 0, lastImageAt: 0, lastAnnounce: 0 };
+		state = { count: 0, lastImageAt: 0, lastAnnounce: 0, authors: new Set() };
 		channelStates.set(channelId, state);
 	}
 	return state;
@@ -118,6 +119,12 @@ function buildReminder() {
 		.setDescription(description);
 }
 
+/** Remet la série à zéro (compteur + auteurs) */
+function resetSeries(state) {
+	state.count = 0;
+	state.authors.clear();
+}
+
 /**
  * @param {import('discord.js').Message} message
  */
@@ -131,31 +138,34 @@ async function imageSpamWatch(message) {
 
 		if (images === 0) {
 			// Un vrai message texte casse la série (staff compris : c'est de la discussion)
-			if (hasText) state.count = 0;
+			if (hasText) resetSeries(state);
 			return;
 		}
 		if (isExempt(message.member)) return;
 
 		const now = Date.now();
 		// Trop longtemps depuis la dernière image : ce n'est plus une rafale
-		if (now - state.lastImageAt > getSetting('windowMin') * 60 * 1000) state.count = 0;
+		if (now - state.lastImageAt > getSetting('windowMin') * 60 * 1000) resetSeries(state);
 		state.lastImageAt = now;
 
 		state.count += images;
+		state.authors.add(message.author.id);
 		logger.debug(`Anti-spam d'images : ${state.count} image(s) d'affilée dans #${message.channel.name}`);
 		if (state.count <= getSetting('threshold')) return;
 
-		state.count = 0;
+		const authors = [...state.authors];
+		resetSeries(state);
 		if (now - state.lastAnnounce < getSetting('cooldownSec') * 1000) return;
 		state.lastAnnounce = now;
 
-		const reminder = await message.channel.send({ embeds: [buildReminder()] });
-		logger.debug(`Annonce anti-spam d'images envoyée dans #${message.channel.name}`);
-
-		const deleteAfter = getSetting('deleteAfterSec');
-		if (deleteAfter > 0) {
-			setTimeout(() => reminder.delete().catch(() => null), deleteAfter * 1000).unref?.();
-		}
+		// Mentions dans le content (une mention dans un embed ne notifie pas).
+		// Le rappel n'est jamais supprimé : sinon les membres pingés tomberaient sur un message disparu.
+		await message.channel.send({
+			content: authors.map(id => `<@${id}>`).join(' '),
+			embeds: [buildReminder()],
+			allowedMentions: { users: authors },
+		});
+		logger.debug(`Annonce anti-spam d'images envoyée dans #${message.channel.name} (${authors.length} membre(s) pingé(s))`);
 	} catch (error) {
 		logger.error('Erreur dans la surveillance anti-spam d\'images :', error);
 	}
