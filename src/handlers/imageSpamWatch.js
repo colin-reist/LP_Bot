@@ -28,6 +28,9 @@ function getState(channelId) {
 }
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif)$/i;
+const VIDEO_EXT = /\.(mp4|mov|webm|mkv|m4v)$/i;
+// Image ou vidéo (pièce jointe ou lien direct vers le fichier)
+const MEDIA_EXT = /\.(png|jpe?g|gif|webp|avif|mp4|mov|webm|mkv|m4v)$/i;
 // Hébergeurs d'images collées en lien
 const IMAGE_HOSTS = /(^|\.)imgur\.com$/i;
 // GIFs volontairement ignorés (sélecteur de GIFs Discord, liens collés) :
@@ -54,7 +57,7 @@ function isIgnoredGifUrl(raw) {
 function isImageUrl(raw) {
 	const url = parseUrl(raw);
 	if (!url || IGNORED_GIF_HOSTS.test(url.hostname)) return false;
-	return IMAGE_EXT.test(url.pathname) || IMAGE_HOSTS.test(url.hostname);
+	return MEDIA_EXT.test(url.pathname) || IMAGE_HOSTS.test(url.hostname);
 }
 
 /**
@@ -65,8 +68,10 @@ function isImageUrl(raw) {
  * @returns {{ images: number, hasText: boolean }}
  */
 function analyse({ attachments, embeds, content }) {
+	// Les vidéos comptent comme des images (sinon une rafale mixte ne déclenche rien)
 	const attachmentImages = attachments.filter(a =>
-		a.contentType?.startsWith('image/') || IMAGE_EXT.test(a.name ?? ''),
+		a.contentType?.startsWith('image/') || a.contentType?.startsWith('video/')
+		|| IMAGE_EXT.test(a.name ?? '') || VIDEO_EXT.test(a.name ?? ''),
 	).size;
 	const embedImages = embeds.filter(e =>
 		(e.data?.type === 'image' || e.data?.type === 'gifv') && !isIgnoredGifUrl(e.data?.url ?? ''),
