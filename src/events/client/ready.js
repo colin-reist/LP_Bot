@@ -3,7 +3,6 @@ const cron = require('cron');
 const logger = require('../../logger.js');
 const { getChannelId } = require('../../utils/channelConfig.js');
 const { runSmashOrPass } = require('../../handlers/smashOrPass.js');
-const { restoreBumpReminder } = require('../../handlers/bumpReminder.js');
 
 /** Statuts affichés à tour de rôle */
 const STATUSES = [
@@ -47,9 +46,6 @@ module.exports = (client) => {
 		new cron.CronJob('0 11 * * *', () => {
 			runSmashOrPass(client).catch(error => logger.error('Smash or Pass quotidien :', error));
 		}).start();
-
-		// Reprend un éventuel rappel de bump en attente avant le redémarrage
-		await restoreBumpReminder(client);
 
 		logger.info(`Status : ${client.user.tag} is started`);
 	});

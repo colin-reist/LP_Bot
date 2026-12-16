@@ -7,7 +7,6 @@ const { dbOperations } = require('../../utils/dbRetry.js');
 const { wrapEventHandler } = require('../../utils/eventWrapper.js');
 const { imageSpamWatch } = require('../../handlers/imageSpamWatch.js');
 const { isStaff } = require('../../utils/permissionUtils.js');
-const { scheduleBumpReminder } = require('../../handlers/bumpReminder.js');
 const { getLevelFromXP } = require('../../utils/levels.js');
 
 // Rate limiting pour le système XP
@@ -25,10 +24,7 @@ const XP_BOOST_MULTIPLIER = 1.2;
  * @param {Message} message Le message envoyé
  */
 async function handleMessageCreate(message) {
-	// Traiter le bump en premier (peut concerner les bots)
-	await bumpHandler(message);
-
-	// Ignorer les autres actions pour les bots
+	// Ignorer les bots
 	if (message.author.bot) return;
 
 	// Traiter le système d'XP et les rôles obligatoires
@@ -52,14 +48,6 @@ module.exports = (client) => {
 
 	client.on(Events.MessageCreate, wrappedHandler);
 };
-
-async function bumpHandler(message) {
-	if (message.interaction?.commandName !== 'bump') return;
-
-	logger.debug('Bump command');
-	await message.channel.send(`Merci d'avoir bump le serveur <@${message.interaction.user.id}> !\nNous vous rappelerons dans 2 heures de bump le serveur !`);
-	await scheduleBumpReminder(message.client);
-}
 
 async function checkMandatoryRole(message) {
 	try {
