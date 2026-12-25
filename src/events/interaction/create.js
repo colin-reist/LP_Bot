@@ -3,6 +3,7 @@ const logger = require('../../logger.js');
 const { getChannelId } = require('../../utils/channelConfig.js');
 const { errorHandler } = require('../../utils/errorHandler.js');
 const { checkCommandPermissions } = require('../../utils/permissionUtils.js');
+const { handleViewButton } = require('../../handlers/tournamentView.js');
 
 /**
  * Capte les interactions
@@ -83,6 +84,17 @@ module.exports = (client) => {
 						: '❌ Une erreur est survenue lors du retrait du rôle.';
 					return safeReply(message);
 				}
+			}
+
+			// Boutons de navigation du tableau de /tournoi
+			if (interaction.customId.startsWith('tournoi_vue_')) {
+				try {
+					await handleViewButton(interaction);
+				} catch (error) {
+					logger.error('Erreur tableau du tournoi:', error);
+					await safeReply('❌ Impossible d\'afficher cette page.');
+				}
+				return;
 			}
 
 			// Ignorer les autres boutons non gérés
