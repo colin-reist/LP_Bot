@@ -98,8 +98,73 @@ const BotSettings = sequelize.define('BotSettings', {
 	updated_by: { type: DataTypes.STRING(32), allowNull: true },
 }, { timestamps: true, tableName: 'BotSettings' });
 
+// Tournoi d'artistes (/tournoi)
+const Tournaments = sequelize.define('Tournaments', {
+	pk_tournament: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+	name: { type: DataTypes.STRING(100), allowNull: false },
+	// Salon où les duels sont publiés
+	channel_id: { type: DataTypes.STRING(32), allowNull: false },
+	// 'active', 'finished', 'closed'
+	status: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'active' },
+}, { timestamps: true, tableName: 'Tournaments' });
+
+const TournamentArtists = sequelize.define('TournamentArtists', {
+	pk_artist: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+	fk_tournament: {
+		type: DataTypes.INTEGER,
+		allowNull: false,
+		unique: 'tournament_artist_tag',
+		references: { model: Tournaments, key: 'pk_tournament' },
+	},
+	// Tag Rule34 (minuscules, underscores)
+	tag: { type: DataTypes.STRING(100), allowNull: false, unique: 'tournament_artist_tag' },
+	// Tour atteint par l'artiste
+	round: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 1 },
+	eliminated: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+}, { timestamps: true, tableName: 'TournamentArtists' });
+
+const TournamentDuels = sequelize.define('TournamentDuels', {
+	pk_duel: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+	fk_tournament: {
+		type: DataTypes.INTEGER,
+		allowNull: false,
+		references: { model: Tournaments, key: 'pk_tournament' },
+	},
+	round: { type: DataTypes.INTEGER, allowNull: false },
+	fk_artist1: {
+		type: DataTypes.INTEGER,
+		allowNull: false,
+		references: { model: TournamentArtists, key: 'pk_artist' },
+	},
+	fk_artist2: {
+		type: DataTypes.INTEGER,
+		allowNull: false,
+		references: { model: TournamentArtists, key: 'pk_artist' },
+	},
+	// NULL tant que le duel est en cours
+	fk_winner: {
+		type: DataTypes.INTEGER,
+		allowNull: true,
+		references: { model: TournamentArtists, key: 'pk_artist' },
+	},
+	channel_id: { type: DataTypes.STRING(32), allowNull: false },
+	poll_message_id: { type: DataTypes.STRING(32), allowNull: false },
+	votes1: { type: DataTypes.INTEGER, allowNull: true },
+	votes2: { type: DataTypes.INTEGER, allowNull: true },
+}, { timestamps: true, tableName: 'TournamentDuels' });
+
 // Synchronisation de la base de données
 // Ne pas forcer la synchronisation à chaque démarrage
 sequelize.sync({ force: false });
 
-module.exports = { Users, Punishments, Suggestions, Boosts, BotSettings, sequelize };
+module.exports = {
+	Users,
+	Punishments,
+	Suggestions,
+	Boosts,
+	BotSettings,
+	Tournaments,
+	TournamentArtists,
+	TournamentDuels,
+	sequelize,
+};
